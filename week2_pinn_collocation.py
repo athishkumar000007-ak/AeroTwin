@@ -33,16 +33,66 @@ class PINNHeatNet(nn.Module):
         return self.net(coords_xyt)
 
 
+def compute_heat_derivatives(
+    model: nn.Module,
+    coords_xyt: torch.Tensor,
+) -> dict[str, torch.Tensor]:
+    """Compute dT/dt and second spatial derivatives (d2T/dx2, d2T/dy2, d2T/dz2)."""
+    temp = model(coords_xyt)
+
+    grads = torch.autograd.grad(
+        outputs=temp,
+        inputs=coords_xyt,
+        grad_outputs=torch.ones_like(temp),
+        create_graph=True,
+        retain_graph=True,
+    )[0]
+
+    dT_dx = grads[:, 0:1]
+    dT_dy = grads[:, 1:2]
+    dT_dz = grads[:, 2:3]
+    dT_dt = grads[:, 3:4]
+
+    d2T_dx2 = torch.autograd.grad(
+        outputs=dT_dx,
+        inputs=coords_xyt,
+        grad_outputs=torch.ones_like(dT_dx),
+        create_graph=True,
+        retain_graph=True,
+    )[0][:, 0:1]
+
+    d2T_dy2 = torch.autograd.grad(
+        outputs=dT_dy,
+        inputs=coords_xyt,
+        grad_outputs=torch.ones_like(dT_dy),
+        create_graph=True,
+        retain_graph=True,
+    )[0][:, 1:2]
+
+    d2T_dz2 = torch.autograd.grad(
+        outputs=dT_dz,
+        inputs=coords_xyt,
+        grad_outputs=torch.ones_like(dT_dz),
+        create_graph=True,
+        retain_graph=True,
+    )[0][:, 2:3]
+
+    return {
+        "temp": temp,
+        "dT_dt": dT_dt,
+        "d2T_dx2": d2T_dx2,
+        "d2T_dy2": d2T_dy2,
+        "d2T_dz2": d2T_dz2,
+    }
+
+
 if __name__ == "__main__":
     colloc = sample_collocation_points(n_points=2000)
     model = PINNHeatNet(hidden_dim=64, num_layers=4)
-    pred_temp = model(colloc)
+    derivs = compute_heat_derivatives(model, colloc)
 
     print("Collocation shape:", tuple(colloc.shape))
-    print("Predicted T shape:", tuple(pred_temp.shape))
-    print(
-        "Sample T range:",
-        float(pred_temp.min().item()),
-        "to",
-        float(pred_temp.max().item()),
-    )
+    print("dT/dt shape:", tuple(derivs["dT_dt"].shape))
+    print("d2T/dx2 mean:", float(derivs["d2T_dx2"].mean().item()))
+    print("d2T/dy2 mean:", float(derivs["d2T_dy2"].mean().item()))
+    print("d2T/dz2 mean:", float(derivs["d2T_dz2"].mean().item()))
