@@ -86,13 +86,25 @@ def compute_heat_derivatives(
     }
 
 
+def compute_heat_pde_loss(
+    model: nn.Module,
+    coords_xyt: torch.Tensor,
+    alpha: float = 0.05,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Compute PDE residual tensor and mean squared physics loss."""
+    derivs = compute_heat_derivatives(model, coords_xyt)
+    laplacian = derivs["d2T_dx2"] + derivs["d2T_dy2"] + derivs["d2T_dz2"]
+    residual = derivs["dT_dt"] - alpha * laplacian
+    pde_loss = torch.mean(residual**2)
+    return residual, pde_loss
+
+
 if __name__ == "__main__":
     colloc = sample_collocation_points(n_points=2000)
     model = PINNHeatNet(hidden_dim=64, num_layers=4)
-    derivs = compute_heat_derivatives(model, colloc)
+    residual, pde_loss = compute_heat_pde_loss(model, colloc, alpha=0.05)
 
     print("Collocation shape:", tuple(colloc.shape))
-    print("dT/dt shape:", tuple(derivs["dT_dt"].shape))
-    print("d2T/dx2 mean:", float(derivs["d2T_dx2"].mean().item()))
-    print("d2T/dy2 mean:", float(derivs["d2T_dy2"].mean().item()))
-    print("d2T/dz2 mean:", float(derivs["d2T_dz2"].mean().item()))
+    print("Residual shape:", tuple(residual.shape))
+    print("PDE Loss:", float(pde_loss.item()))
+    print("Mean abs residual:", float(residual.abs().mean().item()))
