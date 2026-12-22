@@ -1,6 +1,9 @@
+from pathlib import Path
 import numpy as np
 import torch
 import torch.nn as nn
+
+from boundary_conditions import compute_bc_ic_loss, sample_boundary_initial_points
 
 
 def sample_collocation_points(
@@ -99,12 +102,45 @@ def compute_heat_pde_loss(
     return residual, pde_loss
 
 
-if __name__ == "__main__":
-    colloc = sample_collocation_points(n_points=2000)
-    model = PINNHeatNet(hidden_dim=64, num_layers=4)
-    residual, pde_loss = compute_heat_pde_loss(model, colloc, alpha=0.05)
+def train_pinn(
+    epochs: int = 500,
+    lr: float = 1e-3,
+    alpha: float = 0.05,
+    bc_weight: float = 1e-3,
+    checkpoint_path: Path = Path("pinn_heat_week2.pt"),
+) -> PINNHeatNet:
+    """Train PINNHeatNet using combined PDE residual loss and BC/IC losses."""
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = PINNHeatNet(hidden_dim=64, num_layers=4).to(device)
+    optimizer = torch.optim.Adam(model.parameters(), lr=lr)
 
-    print("Collocation shape:", tuple(colloc.shape))
-    print("Residual shape:", tuple(residual.shape))
-    print("PDE Loss:", float(pde_loss.item()))
-    print("Mean abs residual:", float(residual.abs().mean().item()))
+    colloc_pts = sample_collocation_points(n_points=1500).to(device)
+    bc_data = sample_boundary_initial_points(n_points=300)
+
+    for epoch in range(1, epochs + 1):
+        model.train()
+        optimizer.zero_grad()
+
+        residual, pde_loss = compute_heat_pde_loss(model, colloc_pts, alpha=alpha)
+        bc_loss, breakdown = compute_bc_ic_loss(model, bc_data, device)
+
+        total_loss = pde_loss + bc_weight * bc_loss
+        total_loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+        optimizer.step()
+
+        if epoch % 100 == 0 or epoch == 1:
+            mean_abs_res = float(residual.abs().mean().item())
+            print(
+                f"Epoch {epoch:3d}/{epochs} | Total: {total_loss.item():.4f} | "
+                f"PDE: {pde_loss.item():.6f} | BC/IC: {bc_loss.item():.2f} | "
+                f"|res|: {mean_abs_res:.4f} | parts: {breakdown}"
+            )
+
+    torch.save(model.state_dict(), checkpoint_path)
+    print(f"Saved checkpoint -> {checkpoint_path.resolve()}")
+    return model
+
+
+if __name__ == "__main__":
+    train_pinn(epochs=500, lr=1e-3, alpha=0.05, bc_weight=1e-3)
